@@ -100,6 +100,14 @@ test('empty spots are filled by repeating the people who are there', () => {
   assert.equal(Scenes.fillUp(spots, Scenes.assign(spots, [ghost])).size, 1);
 });
 
+test('the Brady Bunch style grid is called Game9KPhotoMates', () => {
+  // Renamed from 'The Matey Bunch'. The id stays 'brady' so links, rooms and scenes in flight are
+  // unaffected; only the name players see changes.
+  assert.equal(Scenes.byId('brady').name, 'Game9KPhotoMates');
+  assert.ok(Scenes.SCENES.every((s) => s.name.trim() === s.name && s.name.length <= 24), 'the name fits the scene picker');
+  assert.equal(new Set(Scenes.SCENES.map((s) => s.name)).size, Scenes.SCENES.length, 'names are unique');
+});
+
 test('scenes are cropped to the shape of their photo', () => {
   assert.equal(Scenes.frameWidth('office', 3), Scenes.W);
   assert.equal(Scenes.frameWidth('brady', 3), 960, 'the 4:3 title card');

@@ -144,6 +144,75 @@
     return cells;
   }
 
+  // The middle square's title card. The photo's own logo words are painted over first (they're baked
+  // into the JPEG, so they can't just be renamed), then the name is drawn to fit the square.
+  const CARD_FONT = "'Bricolage Grotesque', 'Jost', system-ui, sans-serif";
+  function setCardFont(c, weight, px) {
+    c.font = `${weight} ${px}px ${CARD_FONT}`;
+  }
+  function drawMateyCard(c, dx, dy, k, sq) {
+    // Paint over the photo's logo: the square's inside only, so the card's black edge stays crisp.
+    c.fillStyle = '#000';
+    c.fillRect(dx + sq.x * k, dy + sq.y * k, sq.w * k, sq.h * k);
+
+    const cx = dx + (sq.x + sq.w / 2) * k;
+    const cy = dy + (sq.y + sq.h / 2) * k;
+    const room = sq.w * k * 0.86;
+    c.save();
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    c.shadowColor = 'rgba(0, 0, 0, 0.7)';
+
+    // Fit the name: normally two lines (Game9K / PhotoMates), or one if it's short enough to fit that
+    // way at a legible size. Either way it's sized to the square, so it can't spill over the edges.
+    setCardFont(c, 800, sq.w * k * 0.11);
+    const space = c.measureText(' ').width;
+    const words = ['Game9K', 'PhotoMates'];
+    const widths = words.map((w) => c.measureText(w).width);
+    const joined = c.measureText(MATEY_TITLE).width;
+    const oneLine = joined <= room;
+    const nameMax = sq.h * k * 0.26; // two lines of this still leave room for the tagline
+    const namePx = oneLine
+      ? Math.min(nameMax, (nameMax * room) / joined)
+      : Math.min(nameMax, (nameMax * room) / Math.max(...widths));
+    setCardFont(c, 800, namePx);
+    const step = namePx * 0.92;
+    const nameH = oneLine ? namePx : step + namePx * 0.72;
+    const tagPx = sq.w * k * 0.038;
+    const gap = tagPx * 0.85;
+    const top = cy - (nameH + gap + tagPx) / 2; // the whole block, centred in the square
+
+    c.fillStyle = '#ffd24a';
+    c.strokeStyle = 'rgba(18, 9, 16, 0.8)';
+    c.lineWidth = Math.max(1, namePx * 0.05);
+    c.shadowOffsetY = Math.max(1, namePx * 0.045);
+    if (oneLine) {
+      c.strokeText(MATEY_TITLE, cx, top + namePx / 2, room);
+      c.fillText(MATEY_TITLE, cx, top + namePx / 2, room);
+    } else {
+      words.forEach((word, i) => {
+        const y = top + namePx * 0.36 + i * step;
+        c.strokeText(word, cx, y, room);
+        c.fillText(word, cx, y, room);
+      });
+    }
+
+    // The tagline under it, in the site's small print style.
+    setCardFont(c, 500, tagPx);
+    c.shadowOffsetY = Math.max(1, tagPx * 0.08);
+    c.fillStyle = 'rgba(243, 247, 244, 0.8)';
+    c.strokeStyle = 'rgba(18, 9, 16, 0.65)';
+    c.lineWidth = Math.max(0.5, tagPx * 0.09);
+    const tagY = top + nameH + gap + tagPx / 2;
+    // maxWidth (never below the text's own width) shrinks a fallback font that runs wide, rather than
+    // letting the tagline spill over the card.
+    const tagMax = Math.max(room, c.measureText(MATEY_TAGLINE).width);
+    c.strokeText(MATEY_TAGLINE, cx, tagY, tagMax);
+    c.fillText(MATEY_TAGLINE, cx, tagY, tagMax);
+    c.restore();
+  }
+
   // ---------- Face-in-hole boards ----------
 
   // A photo with green ovals where faces go. The green is keyed out (made see-through) once the photo
@@ -342,9 +411,15 @@
 
 
 
-  // The Matey Bunch (assets/bg/the-matey-bunch.jpg): the photo's 3×3 grid with the logo in the middle
-  // square leaves 8 squares for people, filled in a balanced order. Bigger groups use the drawn grid.
+  // Game9KPhotoMates (assets/bg/the-matey-bunch.jpg): a Brady Bunch style title card. The photo's 3×3
+  // grid with the title in the middle square leaves 8 squares for people, filled in a balanced order.
+  // Bigger groups use the drawn grid. The photo has the old words baked in, so the middle square is
+  // painted over and the name drawn instead (drawMateyCard).
   const MATEY_PHOTO = 'assets/bg/the-matey-bunch.jpg';
+  // The middle square of that photo, in the photo's own pixels (1024x768), holds the title card. The
+  // photo's logo words are painted over and the scene's title drawn instead, so the card always says
+  // the current name. The square's edges (with the black grid lines) are left alone.
+  const MATEY_CARD = { x: 336, y: 251, w: 352, h: 266 };
   const MATEY_CELLS = [
     { x: 482, y: 0, w: 318, h: 234 }, // top middle
     { x: 482, y: 486, w: 318, h: 234 }, // bottom middle
@@ -357,9 +432,13 @@
   ];
   const usesPhotoGrid = (n) => n <= MATEY_CELLS.length;
 
+  // What the title card says.
+  const MATEY_TITLE = 'Game9KPhotoMates';
+  const MATEY_TAGLINE = 'A TOGETHER-MODE PHOTOBOOTH';
+
   const brady = {
     id: 'brady',
-    name: 'The Matey Bunch',
+    name: 'Game9KPhotoMates',
     kind: 'grid',
     cells: (n) => (usesPhotoGrid(n) ? MATEY_CELLS : bradyCells(n)),
     // The 4:3 title card when it's in use, otherwise the full stage.
@@ -647,7 +726,10 @@
         // The 4:3 photo in the middle of the 16:9 stage, black either side.
         const img = photoGrid;
         const k = H / img.naturalHeight;
-        c.drawImage(img, (W - img.naturalWidth * k) / 2, 0, img.naturalWidth * k, H);
+        const dx = (W - img.naturalWidth * k) / 2;
+        c.drawImage(img, dx, 0, img.naturalWidth * k, H);
+        // Its built-in logo is replaced by the scene's name (see drawMateyCard).
+        drawMateyCard(c, dx, 0, k, MATEY_CARD);
       }
       seats.forEach((s, i) => {
         const cell = s.clip;
