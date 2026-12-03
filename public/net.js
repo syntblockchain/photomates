@@ -1,4 +1,4 @@
-// Peer-to-peer networking for Photomates. No server is needed:
+// Peer-to-peer networking for Game9KPhotoMates. No server is needed:
 // - The host's browser runs the authoritative GameRoom from engine.js and registers the PeerJS
 //   id `photomates-v1-<ROOMCODE>`, so the 4-letter room code is all mates need to connect.
 // - Joiners open a WebRTC data channel to the host and only send input; the host streams state back.

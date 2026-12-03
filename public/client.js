@@ -1,4 +1,4 @@
-// Photomates in the browser: the camera pipeline (background removal and framing), video calls between
+// Game9KPhotoMates in the browser: the camera pipeline (background removal and framing), video calls between
 // everyone in the booth, the live scene, the shutter and the finished photo.
 const socket = window.PhotomatesNet.createNet();
 const Scenes = window.PhotomatesScenes;

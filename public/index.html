@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Photomates</title>
+  <title>Game9KPhotoMates</title>
   <meta name="description" content="A group photobooth for remote mates. Everyone's camera, backgrounds removed, together in one scene.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -40,7 +40,9 @@
     button { cursor: pointer; }
     [hidden] { display: none !important; }
     h1 { margin: 0; font-size: 56px; font-weight: 700; letter-spacing: -1px; }
-    h1 .logo { display: block; width: min(260px, 60vw); height: auto; margin: 28px auto 14px; }
+    /* Wider than before: the wordmark now carries "Game9K" too, so it's a longer mark (14:1 not
+       9:1). Same visual height as the old logo at these widths. */
+    h1 .logo { display: block; width: min(420px, 88vw); height: auto; margin: 28px auto 14px; }
     h1, h2, h3, .btn, #shutter, #scene-select, .invite code, #countdown { font-family: var(--display); }
     .subtitle { margin: 0 0 32px; color: var(--muted); font-size: 15px; text-align: center; }
 
@@ -250,7 +252,7 @@
 </head>
 <body>
   <header>
-    <h1><img src="assets/photomates-logo.svg" alt="Photomates" class="logo"></h1>
+    <h1><img src="assets/photomates-logo.svg" alt="Game9KPhotoMates" class="logo"></h1>
     <p class="subtitle">A together-mode photobooth for up to 6+ workmates.</p>
   </header>
 
@@ -287,7 +289,7 @@
     <div class="stage">
       <canvas id="stage-canvas" width="1280" height="720"></canvas>
       <div class="overlay" id="camera-msg" hidden>
-        <p id="camera-text">Photomates needs your camera to put you in the picture.</p>
+        <p id="camera-text">Game9KPhotoMates needs your camera to put you in the picture.</p>
         <button class="btn" id="camera-btn">Turn on camera</button>
       </div>
       <div class="overlay" id="countdown" hidden></div>

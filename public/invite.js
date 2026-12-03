@@ -1,4 +1,4 @@
-// Photomates invites: the link that opens a booth and the QR code of that link, so mates can join by
+// Game9KPhotoMates invites: the link that opens a booth and the QR code of that link, so mates can join by
 // pointing a phone camera at the screen instead of typing the 4-letter code. Shared by the browser and
 // the Node tests (qrcode.js is the vendored MIT QR encoder that does the actual codeword maths).
 (function (root, factory) {
