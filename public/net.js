@@ -6,7 +6,7 @@
 //   the remaining players hand hosting to the next player, so the room lives while anyone is in it.
 // The API mirrors the Socket.IO calls client.js used: net.on(event, fn) and net.emit(event, ...args, ack).
 (function () {
-  // Bumped when hosts and players need the same version (v2: Office, Outdoor Theatre and The Matey Bunch).
+  // Bumped when hosts and players need the same version (v2: Office, Outdoor Theatre and the Brady Bunch grid).
   const PEER_PREFIX = 'photomates-v2-';
   const CONNECT_TIMEOUT_MS = 12000;
   // Once the matchmaking server's answered, how long to wait for the room's host before moving on.
