@@ -79,7 +79,9 @@
       const name = names.includes(preferredName) ? preferredName : names[this.rand(names.length)];
       const usedColors = new Set([...this.players.values()].map((p) => p.color));
       const color = COLORS.find((c) => !usedColors.has(c)) || COLORS[number % COLORS.length];
-      this.players.set(id, { id, number, name, color });
+      // camOff/micOff: the player's own switches, shared so everyone draws them correctly (a mate who
+      // turned their camera off keeps a silhouette instead of freezing on their last frame).
+      this.players.set(id, { id, number, name, color, camOff: false, micOff: false });
       this.seen.set(id, this.now());
       this.order.push(id);
       const usedSpots = new Set(this.spots.values());
@@ -181,6 +183,18 @@
             if (this.spots.get(p) >= spots) this.satOut.set(p, (this.satOut.get(p) || 0) + 1);
             else this.satOut.set(p, 0);
           });
+          this.broadcastLobby();
+          return true;
+        }
+        // A player turning their own camera or microphone off (or back on). Never a game action, so
+        // it's accepted in the lobby and in the booth alike.
+        case 'camOff':
+        case 'micOff': {
+          const player = this.players.get(id);
+          const key = msg.type;
+          const off = msg.off !== false; // default to switching off
+          if (player[key] === off) return false;
+          player[key] = off;
           this.broadcastLobby();
           return true;
         }
