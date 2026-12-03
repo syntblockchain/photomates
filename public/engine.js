@@ -49,6 +49,7 @@
       this.now = hooks.now || (() => Date.now());
       this.hostId = null;
       this.players = new Map(); // id -> { id, number, name, color }
+      this.seen = new Map(); // id -> when they last sent us anything (see dropSilent)
       this.order = []; // player ids in joining order (decides who hosts next)
       this.spots = new Map(); // id -> which spot in the scene they're in (0 is the best spot)
       this.satOut = new Map(); // id -> how many shuffles in a row they've been left out of the picture
@@ -79,6 +80,7 @@
       const usedColors = new Set([...this.players.values()].map((p) => p.color));
       const color = COLORS.find((c) => !usedColors.has(c)) || COLORS[number % COLORS.length];
       this.players.set(id, { id, number, name, color });
+      this.seen.set(id, this.now());
       this.order.push(id);
       const usedSpots = new Set(this.spots.values());
       let spot = 0;
@@ -92,11 +94,29 @@
       this.broadcastLobby();
     }
 
+    /**
+     * Forget anyone who has gone quiet for `ms` and tell everyone else. A browser that is closed, crashes
+     * or loses the network never sends leaveRoom, and its data connection can stay half-open, so without
+     * this they stay in the picture (a frozen frame, or the coloured silhouette) for good.
+     * Returns the ids that were dropped.
+     */
+    dropSilent(ms) {
+      const cutoff = this.now() - ms;
+      const gone = [];
+      this.seen.forEach((at, id) => {
+        // A host that never recorded a time is treated as present: better a ghost than a false drop.
+        if (at !== undefined && at < cutoff) gone.push(id);
+      });
+      gone.forEach((id) => this.leave(id));
+      return gone;
+    }
+
     leave(id) {
       if (!this.players.delete(id)) return;
       this.order = this.order.filter((p) => p !== id);
       this.spots.delete(id);
       this.satOut.delete(id);
+      this.seen.delete(id);
       if (this.players.size === 0) return;
       if (this.hostId === id) this.hostId = this.order[0];
       this.broadcastLobby();
@@ -119,6 +139,7 @@
      */
     input(id, msg) {
       if (!msg || typeof msg !== 'object' || !this.players.has(id)) return false;
+      this.seen.set(id, this.now());
       switch (msg.type) {
         case 'open':
         case 'home': {

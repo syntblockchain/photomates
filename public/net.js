@@ -17,6 +17,12 @@
   const HOST_UNREACHABLE =
     "Found the room but couldn't connect to the host. A firewall or VPN may be blocking peer-to-peer connections.";
   const ENTER_ROOM_DEADLINE_MS = 45000; // a crashed host's ID can stay reserved on the PeerJS server for a while
+  // Presence. A browser that is closed, crashes or loses the network never says goodbye, and its data
+  // connection can stay half-open, so the host would keep listing it and everyone would keep drawing
+  // it (a frozen frame, or the coloured silhouette that fills in for a missing camera).
+  // Clients check in at this rate; the host drops anyone unheard from for SILENT_MS.
+  const PING_MS = 5000;
+  const SILENT_MS = 20000;
   const HANDOVER_STAGGER_MS = 1500;
   // A link room whose host can't be reached (a crashed or frozen tab still holding the name, or a host
   // on a network nobody can connect to) would block the name. Instead everyone falls through, in the
@@ -95,6 +101,7 @@
     // backup rooms) stops as soon as it sees it's been replaced, and its answer is never delivered.
     let attempt = 0;
     const conns = new Map(); // host only: playerId -> DataConnection
+    let pingTimer = null; // client only: the check-in ticker (see startPing)
 
     function dispatch(ev, data) {
       (handlers[ev] || []).forEach((fn) => fn(data));
@@ -112,6 +119,7 @@
       conns.clear();
       if (old.room) old.room.destroy();
       if (old.ticker) old.ticker.stop();
+      if (pingTimer) { pingTimer.stop(); pingTimer = null; }
       old.conns.forEach((c) => c.close());
       if (old.hostConn) old.hostConn.close();
       if (old.peer) old.peer.destroy();
@@ -135,10 +143,30 @@
       conns.forEach((conn) => { if (conn.open) conn.send({ ev, data }); });
     }
 
+    // The host's sweep: drop anyone who has gone quiet. Runs on the worker ticker so it keeps time even
+    // when the host's tab is in the background.
+    function startPresence() {
+      ticker.setInterval(() => {
+        if (!room) return;
+        // The host doesn't ping itself, so mark it present first: it is, by definition, still here.
+        if (localId && room.players.has(localId)) room.seen.set(localId, room.now());
+        const gone = room.dropSilent(SILENT_MS);
+        // Their connection is dead or half-open; closing it stops a retry holding the slot.
+        gone.forEach((id) => {
+          const conn = conns.get(id);
+          if (!conn) return;
+          conns.delete(id);
+          try { conn.close(); } catch { /* already closed */ }
+        });
+      }, PING_MS);
+    }
+
     function acceptConnection(conn) {
       conn.on('data', (msg) => {
         if (!room || !msg || typeof msg !== 'object') return;
         const id = conn.peer;
+        // Any message from them, not just a ping, is proof they're still there.
+        if (room.players.has(id)) room.seen.set(id, room.now());
         if (msg.ev === 'joinRoom') {
           const res = room.join(id, typeof msg.name === 'string' ? msg.name : undefined);
           conn.send({ ack: msg.ack, res: res.ok ? { ok: true, ...res.payload } : res });
@@ -152,6 +180,8 @@
         }
         if (!conns.has(id)) return;
         const args = Array.isArray(msg.args) ? msg.args : [];
+        // A check-in only needs to have arrived: the timestamp above already recorded it.
+        if (msg.ev === 'ping') return;
         if (msg.ev === 'startGame') room.start(id, args[0]);
         else if (msg.ev === 'input') room.input(id, args[0]);
         else if (msg.ev === 'leaveRoom') conn.close();
@@ -191,6 +221,7 @@
         const res = room.join(localId, preferredName);
         ack({ ok: true, ...res.payload });
         room.announceJoin(localId);
+        startPresence();
         dispatch('peer', { peer: p, id: localId });
       });
       p.on('connection', acceptConnection);
@@ -386,6 +417,21 @@
       } else if (mode === 'client' && hostConn && hostConn.open) {
         hostConn.send({ ev, args });
       }
+      // Starting the check-in here means any first message arms it, so a quiet client still says it's
+      // there and the host never mistakes it for gone.
+      startPing();
+    }
+
+    // Clients check in with the host, so a closed tab or a dropped connection is noticed and everyone
+    // stops drawing the person who left. Background tabs throttle timers, hence the worker ticker.
+    function startPing() {
+      if (mode !== 'client' || pingTimer) return;
+      const t = createTicker();
+      pingTimer = t;
+      t.setInterval(() => {
+        if (!hostConn || !hostConn.open) return;
+        hostConn.send({ ev: 'ping', args: [] });
+      }, PING_MS);
     }
 
     window.addEventListener('pagehide', teardown);

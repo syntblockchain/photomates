@@ -21,6 +21,7 @@ const FPS = 20;
 const STILL_SIZE = 768; // each person's photo for the finished picture
 const MAX_STILL_CHARS = 400000; // a photo's data: URL (sent in pieces)
 const { PART_CHARS } = window.PhotomatesEngine;
+const Camera = window.PhotomatesCamera;
 
 const state = {
   playerId: null,
@@ -54,6 +55,7 @@ const cam = {
   lastTs: 0,
   lastProc: 0,
   error: '',
+  noCutout: false, // the camera works but the background remover didn't load: send the whole frame
 };
 cam.video.muted = true;
 cam.video.playsInline = true;
@@ -73,10 +75,15 @@ packedCtx.fillRect(0, 0, SEND * 2, SEND);
 // What everyone else receives: the packed picture (you on the left, your mask on the right).
 const outStream = cam.packed.captureStream(FPS);
 
+// A phone on a slow connection can sit on "Getting the background remover ready..." for a long time
+// (the WASM runtime and two models are a few MB), so give up and carry on without it rather than
+// leaving the camera unusable.
+const VISION_TIMEOUT_MS = 20000;
+
 let visionLoading = null;
 function loadVision() {
   if (!visionLoading) {
-    visionLoading = (async () => {
+    visionLoading = withTimeout((async () => {
       const vision = await import(`${VISION_URL}/vision_bundle.mjs`);
       const files = await vision.FilesetResolver.forVisionTasks(`${VISION_URL}/wasm`);
       const make = async (Task, model, extra) => {
@@ -88,33 +95,80 @@ function loadVision() {
       };
       cam.segmenter = await make(vision.ImageSegmenter, SEGMENTER_MODEL, { outputCategoryMask: false, outputConfidenceMasks: true });
       cam.faces = await make(vision.FaceDetector, FACE_MODEL, { minDetectionConfidence: 0.5 });
-    })();
+    })(), VISION_TIMEOUT_MS);
   }
   return visionLoading;
 }
 
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Background remover timed out')), ms)),
+  ]);
+}
+
+let cameraStarting = false;
 async function startCamera() {
-  showCameraMsg('Starting your camera...', false);
+  // A double tap used to open the camera twice and leave the first stream on, holding the camera so
+  // the second attempt failed with "the camera is busy".
+  if (cameraStarting || cam.ready) return;
+  cameraStarting = true;
   try {
-    cam.stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
-  } catch (err) {
-    cam.error = err && err.name === 'NotAllowedError'
-      ? 'Camera access was blocked. Allow it in your browser\'s address bar, then try again.'
-      : 'Couldn\'t find a camera to use.';
-    showCameraMsg(cam.error, true);
+    await startCameraWorker();
+  } finally {
+    cameraStarting = false;
+  }
+}
+
+async function startCameraWorker() {
+  showCameraMsg('Starting your camera...', false);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    // Phones only give pages the camera on https (or localhost).
+    cam.error = window.isSecureContext === false
+      ? 'Your browser only allows the camera on a secure (https) page.'
+      : 'This browser can\'t use the camera. Try Chrome or Edge.';
+    showCameraMsg(cam.error, false);
     return;
   }
+  cam.stream = null;
+  // Step down through the camera asks until the phone gives us a picture (see camera.js).
+  const attempt = await Camera.startStream((constraints) => navigator.mediaDevices.getUserMedia(constraints));
+  if (!attempt.stream) {
+    cam.error = attempt.description.text;
+    console.warn('Camera failed to start:', attempt.error);
+    showCameraMsg(cam.error, attempt.description.retry);
+    return;
+  }
+  cam.stream = attempt.stream;
+  const streamAtStart = cam.stream;
   cam.video.srcObject = cam.stream;
   await cam.video.play().catch(() => {});
+  // A phone can end the stream when the user switches apps or the browser revokes it. Forget the old
+  // stream so the next tap on "Turn on camera" asks for a fresh one instead of reusing a dead track.
+  cam.stream.getTracks().forEach((track) => {
+    track.addEventListener('ended', () => {
+      if (cam.stream !== streamAtStart) return;
+      cam.stream = null;
+      cam.ready = false;
+      showCameraMsg('Your camera stopped. Tap to start it again.', true);
+    });
+  });
+  // From here the camera works: keep the picture flowing even if the background remover can't load,
+  // so mates see you (un-cut-out) instead of the coloured silhouette that stands in for no camera.
+  cam.ready = true;
+  cam.noCutout = false;
   showCameraMsg('Getting the background remover ready...', false);
   try {
     await loadVision();
   } catch (err) {
-    console.error(err);
-    showCameraMsg('Couldn\'t load the background remover. Check your connection and try again.', true);
+    console.error('Background remover failed:', err);
+    // The camera still works, so carry on without the cut-out rather than leaving a silhouette.
+    cam.noCutout = true;
+    cam.face = null;
+    $('camera-msg').hidden = true;
+    $('lobby-camera').hidden = true;
     return;
   }
-  cam.ready = true;
   $('camera-msg').hidden = true;
   $('lobby-camera').hidden = true;
 }
@@ -152,6 +206,18 @@ function processCamera(now) {
   smallCtx.drawImage(cam.video, r.sx, r.sy, r.sw, r.sh, 0, 0, PROC_W, PROC_H);
   const ts = Math.max(cam.lastTs + 1, Math.round(now));
   cam.lastTs = ts;
+  if (cam.noCutout) {
+    // No background remover: everyone gets the whole square, so you show up in the scene (the scene's
+    // own framing still hides what sits below a seat's edge).
+    updateCrop();
+    const { x, y, s } = cam.crop;
+    packedCtx.fillStyle = '#000';
+    packedCtx.fillRect(0, 0, SEND * 2, SEND);
+    packedCtx.drawImage(cam.small, x, y, s, s, 0, 0, SEND, SEND);
+    packedCtx.fillStyle = '#fff';
+    packedCtx.fillRect(SEND, 0, SEND, SEND);
+    return;
+  }
   cam.segmenter.segmentForVideo(cam.small, ts, (result) => {
     const m = result.confidenceMasks && result.confidenceMasks[0];
     if (!m) return;
@@ -675,6 +741,8 @@ function enterBooth() {
   if (state.inBooth) return;
   state.inBooth = true;
   showView();
+  // Chrome on Android only opens the camera from a tap, so this first attempt may be refused; the
+  // camera message then offers a button, and tapping it is the gesture the browser wants.
   if (!cam.stream) startCamera();
 }
 

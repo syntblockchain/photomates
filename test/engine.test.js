@@ -176,3 +176,30 @@ test('one photo can only be so big', () => {
   }
   assert.ok(accepted * PART_CHARS <= MAX_STILL_CHARS);
 });
+
+test('a mate whose browser vanished is dropped, so no one draws a ghost of them', () => {
+  const { room, last, tick } = makeRoom();
+  room.join('a');
+  room.join('b');
+  room.join('c');
+  assert.equal(room.lobbyPayload().players.length, 3);
+  // 'b' closes their laptop: no leaveRoom, no close event, their connection just goes quiet. Everyone
+  // else carries on playing.
+  // a and c keep sending input every few seconds; b sends nothing at all.
+  for (let i = 0; i < 4; i++) {
+    tick(5_000);
+    room.input('a', { type: 'scene', id: 'samurai' });
+    room.input('c', { type: 'scene', id: 'beach' });
+    assert.deepEqual(room.dropSilent(20_000), [], 'still inside the grace period');
+  }
+  tick(5_000);
+  room.input('a', { type: 'scene', id: 'office' });
+  room.input('c', { type: 'scene', id: 'office' });
+  assert.deepEqual(room.dropSilent(20_000), ['b'], 'only the mate who went quiet is dropped');
+  const lobby = last('lobbyUpdate').data;
+  assert.deepEqual(lobby.players.map((p) => p.id), ['a', 'c'], 'and everyone else is told');
+  // Dropping again is harmless; a fresh join counts as being present.
+  assert.deepEqual(room.dropSilent(20_000), [], 'nothing left to drop');
+  room.join('d');
+  assert.deepEqual(room.dropSilent(20_000), [], 'a fresh join is not silent');
+});
