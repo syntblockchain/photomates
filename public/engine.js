@@ -1,4 +1,4 @@
-// Photomates room logic. Runs in the host's browser (window.PhotomatesEngine) and in Node for tests.
+// Game9KPhotoMates room logic. Runs in the host's browser (window.PhotomatesEngine) and in Node for tests.
 // It knows nothing about networking or cameras: the caller supplies broadcast(event, data) and
 // send(playerId, event, data). Camera video goes directly between players (see client.js); the room
 // only keeps track of who's here, where everyone sits, which scene is showing and the shutter.

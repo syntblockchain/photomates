@@ -1,4 +1,4 @@
-// Photomates scenes: where everyone sits and what's drawn around them, on a 1280×720 stage.
+// Game9KPhotoMates scenes: where everyone sits and what's drawn around them, on a 1280×720 stage.
 // Each person is a square, background-removed picture (head near the top, shoulders at the bottom).
 // Row scenes (the office) draw back to front: a row's seats, then the people sitting in them,
 // then whatever is in front of that row (a bench, the next row of seats), which hides their lower half

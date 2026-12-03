@@ -1,4 +1,4 @@
-// Photomates settings you can change without touching the game code.
+// Game9KPhotoMates settings you can change without touching the game code.
 window.PHOTOMATES_CONFIG = {
   // Relay (TURN) server for players whose browsers can't connect directly, e.g. Firefox <-> Chrome,
   // phones on mobile data, or strict work networks. Paste your Metered Open Relay credentials URL:
