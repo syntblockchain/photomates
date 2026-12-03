@@ -56,6 +56,16 @@ const cam = {
   lastProc: 0,
   error: '',
   noCutout: false, // the camera works but the background remover didn't load: send the whole frame
+  // The three switches each player controls for themselves.
+  camOff: false,   // camera paused: they keep their seat, everyone draws their silhouette
+  micOff: false,   // microphone muted: the track stays open but stops sending sound
+  micStream: null, // the microphone's stream, kept apart from the camera's
+  hasMic: false,
+  deviceId: '',    // which camera is in use, so the switch button knows where it is in the list
+  facing: 'user',
+  switchable: false, // more than one way to see this person (several cameras, or front/back)
+  constraints: null, // what we last asked for, so a camera switch keeps the same size
+  switching: false,
 };
 cam.video.muted = true;
 cam.video.playsInline = true;
@@ -72,8 +82,20 @@ const edge = (m) => Math.max(0, Math.min(255, (m - 60) * 1.35));
 const packedCtx = cam.packed.getContext('2d');
 packedCtx.fillStyle = '#000';
 packedCtx.fillRect(0, 0, SEND * 2, SEND);
-// What everyone else receives: the packed picture (you on the left, your mask on the right).
+// What everyone else receives: the packed picture (you on the left, your mask on the right), plus
+// your voice. A canvas captureStream() has no sound of its own, so the microphone is added to the same
+// stream: one peer connection per pair carries both, and muting the mic only touches that track.
 const outStream = cam.packed.captureStream(FPS);
+
+// (Re)attach the microphone to the stream we send. Called whenever the mic arrives or is replaced.
+function refreshMic() {
+  outStream.getAudioTracks().forEach((t) => outStream.removeTrack(t));
+  const track = cam.micStream && cam.micStream.getAudioTracks()[0];
+  if (track) {
+    track.enabled = !cam.micOff; // a muted mic stays connected: unmuting is instant, no renegotiation
+    outStream.addTrack(track);
+  }
+}
 
 // A phone on a slow connection can sit on "Getting the background remover ready..." for a long time
 // (the WASM runtime and two models are a few MB), so give up and carry on without it rather than
@@ -131,8 +153,12 @@ async function startCameraWorker() {
     return;
   }
   cam.stream = null;
-  // Step down through the camera asks until the phone gives us a picture (see camera.js).
-  const attempt = await Camera.startStream((constraints) => navigator.mediaDevices.getUserMedia(constraints));
+  // Step down through the camera asks until the phone gives us a picture (see camera.js), asking for
+  // the microphone in the same request so the browser shows one permission dialog, not two.
+  const attempt = await Camera.startStream(
+    (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+    { audio: true },
+  );
   if (!attempt.stream) {
     cam.error = attempt.description.text;
     console.warn('Camera failed to start:', attempt.error);
@@ -140,6 +166,14 @@ async function startCameraWorker() {
     return;
   }
   cam.stream = attempt.stream;
+  cam.constraints = attempt.constraints;
+  cam.deviceId = Camera.usedDeviceId(cam.stream);
+  cam.facing = (attempt.constraints.video && attempt.constraints.video.facingMode) || 'user';
+  // Sound travels on its own stream (see refreshMic), so muting never touches the picture.
+  cam.micStream = new MediaStream(cam.stream.getAudioTracks());
+  cam.hasMic = cam.micStream.getAudioTracks().length > 0;
+  refreshMic();
+  startSelfControls();
   const streamAtStart = cam.stream;
   cam.video.srcObject = cam.stream;
   await cam.video.play().catch(() => {});
@@ -184,6 +218,148 @@ function showCameraMsg(text, withButton) {
 }
 $('camera-btn').addEventListener('click', startCamera);
 $('lobby-camera-btn').addEventListener('click', startCamera);
+
+// ---------- Your own switches: camera, microphone, which camera ----------
+//
+// These are per player, not per booth: each mate controls themselves, and the host only relays the
+// flag so everyone draws and hears them correctly.
+
+// Tell the room (and the host) about a switch. Applied locally first, so the button reacts at once.
+function selfState(type, off) {
+  socket.emit('input', { type, off });
+  refreshSelfButtons();
+}
+
+function refreshSelfButtons() {
+  // Called from the lobby, where the toolbar may not exist yet.
+  if (!$('cam-toggle')) return;
+  const camBtn = $('cam-toggle');
+  camBtn.setAttribute('aria-pressed', String(cam.camOff));
+  const camLabel = cam.camOff ? 'Turn my camera on' : 'Turn my camera off';
+  camBtn.title = camLabel;
+  camBtn.setAttribute('aria-label', camLabel);
+  $('cam-toggle').disabled = !cam.ready && !cam.camOff;
+
+  const micBtn = $('mic-toggle');
+  micBtn.setAttribute('aria-pressed', String(cam.micOff));
+  const micLabel = cam.micOff ? 'Unmute my microphone' : 'Mute my microphone';
+  micBtn.title = micLabel;
+  micBtn.setAttribute('aria-label', micLabel);
+  micBtn.disabled = !cam.hasMic;
+
+  // A phone with several cameras (an iPhone Pro Max has three physical and three virtual ones) gets
+  // a working switch; a laptop with one camera gets a disabled one that explains itself.
+  const flip = $('flip-camera');
+  flip.disabled = !cam.switchable || cam.camOff || !cam.ready;
+  flip.title = !cam.camOff && !cam.switchable ? 'Only one camera was found' : 'Switch to the next camera';
+  flip.setAttribute('aria-label', flip.title);
+}
+
+// Ask the browser what it has, once the camera is running (ids are only readable after permission).
+async function startSelfControls() {
+  refreshSelfButtons();
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const list = Camera.cameraList(devices);
+    // Several cameras, or a phone that reports front/back: either way there's something to switch to.
+    cam.switchable = list.length > 1 || (list.length === 1 && cam.facing === 'user');
+  } catch {
+    cam.switchable = cam.facing === 'user';
+  }
+  refreshSelfButtons();
+}
+
+// Stop the picture but keep everything else: your seat, your sound, your place in the room.
+function setCameraOff(off) {
+  if (cam.camOff === off) return;
+  cam.camOff = off;
+  if (cam.stream) cam.stream.getVideoTracks().forEach((t) => { t.enabled = !off; });
+  // Blank the frame we send, so a paused camera never leaks the last picture to the room.
+  if (off) {
+    packedCtx.fillStyle = '#000';
+    packedCtx.fillRect(0, 0, SEND * 2, SEND);
+    cam.face = null;
+  }
+  selfState('camOff', off);
+}
+
+function setMicOff(off) {
+  if (cam.micOff === off) return;
+  cam.micOff = off;
+  // There may be no microphone stream yet (camera not started, or the mic was refused): the button
+  // reflects the wish, and the track picks it up whenever it arrives.
+  if (cam.micStream) cam.micStream.getAudioTracks().forEach((t) => { t.enabled = !off; });
+  selfState('micOff', off);
+}
+
+// Bring the microphone back if the camera came on without one (permission refused, or busy).
+async function ensureMic() {
+  if (cam.hasMic) return;
+  try {
+    cam.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    cam.hasMic = cam.micStream.getAudioTracks().length > 0;
+    refreshMic();
+    addMicToCalls();
+    refreshSelfButtons();
+  } catch (err) {
+    console.warn('Microphone unavailable:', err);
+  }
+}
+
+// Move to another camera without dropping the call: the video track is replaced in place, so mates
+// see the new angle without their connection going down. Sound is untouched.
+async function switchCamera() {
+  if (cam.switching || cam.camOff || !cam.stream) return;
+  cam.switching = true;
+  $('flip-camera').disabled = true;
+  const old = cam.stream.getVideoTracks()[0];
+  try {
+    let attempt = null;
+    // Preferred: the next camera by id, which covers phones exposing several cameras at once.
+    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const next = Camera.nextCamera(devices, cam.deviceId);
+    if (next) {
+      const constraints = Camera.constraintsFor(next.deviceId, cam.constraints);
+      attempt = await Camera.startStream(
+        (c) => navigator.mediaDevices.getUserMedia(c),
+        { tiers: [constraints], audio: false },
+      );
+    }
+    // Fallback for browsers that report no usable ids: flip which way the camera faces.
+    if (!attempt || !attempt.stream) {
+      const facing = Camera.flippedFacing(cam.facing);
+      const constraints = Camera.constraintsForFacing(facing, cam.constraints);
+      attempt = await Camera.startStream(
+        (c) => navigator.mediaDevices.getUserMedia(c),
+        { tiers: [constraints], audio: false },
+      );
+      if (attempt.stream) cam.facing = facing;
+    }
+    if (!attempt || !attempt.stream) {
+      console.warn('Could not switch camera:', attempt && attempt.error);
+      showCameraMsg((attempt && attempt.description.text) || "Couldn't switch camera.", false);
+      return;
+    }
+    const fresh = attempt.stream.getVideoTracks()[0];
+    cam.deviceId = Camera.usedDeviceId(attempt.stream);
+    cam.constraints = attempt.constraints;
+    // Swap the picture on this side, then on everyone else's: same peer connections, same sound.
+    cam.stream.removeTrack(old);
+    cam.stream.addTrack(fresh);
+    cam.video.srcObject = cam.stream;
+    await cam.video.play().catch(() => {});
+    try { old.stop(); } catch { /* already gone */ }
+    // The masks are built from the new picture, so start the framing fresh.
+    cam.face = null;
+    $('camera-msg').hidden = true;
+  } catch (err) {
+    console.warn('Could not switch camera:', err);
+    showCameraMsg('Couldn\'t switch camera.', false);
+  } finally {
+    cam.switching = false;
+    refreshSelfButtons();
+  }
+}
 
 // The part of the camera picture we use: the middle 16:9 of it. Cameras (and browsers inside iframes)
 // sometimes give a squarer 4:3 picture; cropping it rather than stretching it keeps faces the right shape.
@@ -404,22 +580,66 @@ function track(call) {
     if (calls.get(call.peer) !== entry) return;
     if (!entry.video) {
       entry.video = document.createElement('video');
-      entry.video.muted = true;
+      // Not muted: this stream now carries the mate's voice as well as their picture. The element is
+      // hidden (see #videos), so nothing is shown; autoplay with sound is only allowed because the
+      // room is joined by a tap, which counts as the user gesture browsers require.
+      entry.video.muted = false;
       entry.video.playsInline = true;
       entry.video.autoplay = true;
       $('videos').append(entry.video);
     }
     entry.video.srcObject = stream;
-    entry.video.play().catch(() => {});
+    // A browser may refuse to start a stream that has sound in it without a fresh tap. Try; if it is
+    // blocked, the picture still shows (the scene is drawn from this element) and the room offers a
+    // button to start the sound.
+    entry.video.play().catch(() => needSoundGesture());
+    // A mate can replace the picture (switching camera keeps the same connection) or add sound later.
+    addMicToCall(call);
   });
   const done = () => { if (calls.get(call.peer) === entry) { calls.delete(call.peer); closeCall(entry); } };
   call.on('close', done);
   call.on('error', done);
 }
 
+// Autoplay with sound can be blocked until the page is tapped. One tap for the whole room is enough.
+let soundGestureAsked = false;
+function needSoundGesture() {
+  if (soundGestureAsked) return;
+  soundGestureAsked = true;
+  const hint = $('reconnect-hint');
+  if (!hint) return;
+  hint.textContent = 'Tap anywhere to turn on sound';
+  hint.hidden = false;
+  const unlock = () => {
+    hint.hidden = true;
+    document.removeEventListener('pointerdown', unlock);
+    calls.forEach((entry) => { if (entry.video) entry.video.play().catch(() => {}); });
+  };
+  document.addEventListener('pointerdown', unlock);
+}
+
 function closeCall(entry) {
   try { entry.call.close(); } catch { /* already closed */ }
   if (entry.video) entry.video.remove();
+}
+
+// Give the microphone to one open call, unless it already has it. PeerJS hands a call a single stream,
+// so sound arriving later has to be pushed onto the connection itself.
+function addMicToCall(call) {
+  const track = cam.micStream && cam.micStream.getAudioTracks()[0];
+  if (!track || !call) return;
+  try {
+    const pc = call.peerConnection;
+    if (!pc) return;
+    if (pc.getSenders().some((s) => s.track === track)) return;
+    pc.addTrack(track, outStream);
+  } catch (err) {
+    console.warn('Could not add the microphone to a call', err);
+  }
+}
+
+function addMicToCalls() {
+  calls.forEach((entry) => addMicToCall(entry.call));
 }
 
 // Each pair of players has one call; the one with the smaller id makes it.
@@ -473,7 +693,9 @@ function updateCutouts(now) {
 function livePeople(now) {
   return state.players.map((p) => {
     const c = cutouts.get(p.id);
-    const visible = c && now - c.seenAt < 2000;
+    // A mate who turned their camera off keeps their seat but shows as a silhouette, not a frozen
+    // frame from just before they switched it off.
+    const visible = c && !p.camOff && now - c.seenAt < 2000;
     return { seat: p.seat, color: p.color, image: visible ? c.canvas : null, bottom: c ? c.bottom : 1, version: c ? c.version : 0 };
   });
 }
@@ -564,7 +786,7 @@ function drawSlots(now) {
     c.fillStyle = g;
     c.fillRect(0, 0, SLOT_PX, SLOT_PX);
     const cut = cutouts.get(p.id);
-    if (cut && now - cut.seenAt < 2000) {
+    if (cut && !p.camOff && now - cut.seenAt < 2000) {
       c.drawImage(cut.canvas, 0, 0, SLOT_PX, SLOT_PX);
     } else {
       // No picture yet (camera starting or off): their colour as a person shape.
@@ -730,6 +952,18 @@ function applyLobby(payload) {
   const n = state.players.length;
   $('shuffle-btn').disabled = Scenes.slots(state.scene, n).length < 2;
   history.replaceState(null, '', `${basePath()}?room=${encodeURIComponent(payload.roomCode.toLowerCase())}${DEBUG ? '&debug' : ''}`);
+  // Whatever the host says about our own switches is the truth (a reload, or a second tab, can leave
+  // a button out of step with the room).
+  const me = state.players.find((p) => p.id === socket.id);
+  if (me) {
+    if (me.camOff !== cam.camOff) {
+      cam.camOff = me.camOff;
+      if (cam.stream) cam.stream.getVideoTracks().forEach((t) => { t.enabled = !me.camOff; });
+    }
+    cam.micOff = !!me.micOff;
+    if (cam.micStream) cam.micStream.getAudioTracks().forEach((t) => { t.enabled = !cam.micOff; });
+    refreshSelfButtons();
+  }
   renderSlots();
   showView();
   syncCalls();
@@ -741,6 +975,7 @@ function enterBooth() {
   if (state.inBooth) return;
   state.inBooth = true;
   showView();
+  refreshSelfButtons(); // camera off, mic unavailable until it starts: show that honestly
   // Chrome on Android only opens the camera from a tap, so this first attempt may be refused; the
   // camera message then offers a button, and tapping it is the gesture the browser wants.
   if (!cam.stream) startCamera();
@@ -789,6 +1024,15 @@ $('join-btn').addEventListener('click', () => {
   socket.emit('joinRoom', code, handleJoinResponse);
 });
 $('room-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join-btn').click(); });
+// Your own three switches.
+$('cam-toggle').addEventListener('click', () => {
+  // Turning the camera back on may need the microphone too (it was never granted, or was revoked).
+  if (cam.camOff) ensureMic();
+  setCameraOff(!cam.camOff);
+});
+$('mic-toggle').addEventListener('click', () => setMicOff(!cam.micOff));
+$('flip-camera').addEventListener('click', switchCamera);
+
 // Move everyone to random spots in this scene (on your own, that moves you somewhere new).
 $('shuffle-btn').addEventListener('click', () => {
   socket.emit('input', { type: 'shuffle', spots: Scenes.slots(state.scene, state.players.length).length });
@@ -950,7 +1194,7 @@ async function fire(n) {
   const deadline = performance.now() + 6000;
   const waitAll = () => {
     if (state.pending !== shot) return;
-    const missing = shot.players.filter((p) => !shot.stills.has(p.id) && hasCamera(p.id));
+    const missing = shot.players.filter((p) => !shot.stills.has(p.id) && hasCamera(p.id) && !p.camOff);
     if (missing.length && performance.now() < deadline) return setTimeout(waitAll, 200);
     compose(shot);
   };

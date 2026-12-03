@@ -203,3 +203,63 @@ test('a mate whose browser vanished is dropped, so no one draws a ghost of them'
   room.join('d');
   assert.deepEqual(room.dropSilent(20_000), [], 'a fresh join is not silent');
 });
+
+// ---------- Each player's own camera and microphone switches ----------
+
+test('a player can turn their camera off, and the room is told', () => {
+  const { room, last, tick } = makeRoom();
+  room.join('a');
+  const b = room.join('b');
+  assert.equal(b.payload.players.find((p) => p.id === 'b').camOff, false, 'starts with the camera on');
+
+  tick(1000);
+  assert.equal(room.input('b', { type: 'camOff', off: true }), true);
+  const seen = last('lobbyUpdate').data.players.find((p) => p.id === 'b');
+  assert.equal(seen.camOff, true, 'everyone must know, or they keep drawing the last frame');
+
+  // Turning it back on is the same message with off: false.
+  assert.equal(room.input('b', { type: 'camOff', off: false }), true);
+  assert.equal(last('lobbyUpdate').data.players.find((p) => p.id === 'b').camOff, false);
+});
+
+test('a repeated switch is ignored rather than spamming the room', () => {
+  const { room, sent } = makeRoom();
+  room.join('a');
+  assert.equal(room.input('a', { type: 'micOff', off: true }), true);
+  const count = sent.length;
+  assert.equal(room.input('a', { type: 'micOff', off: true }), false);
+  assert.equal(sent.length, count, 'no broadcast when nothing changed');
+});
+
+test('the switches work in the lobby too, before the booth opens', () => {
+  const { room } = makeRoom();
+  room.join('a');
+  assert.equal(room.open, false);
+  assert.equal(room.input('a', { type: 'camOff', off: true }), true);
+});
+
+test('switching off defaults to off when the flag is left out', () => {
+  const { room, last } = makeRoom();
+  room.join('a');
+  room.input('a', { type: 'camOff' });
+  assert.equal(last('lobbyUpdate').data.players.find((p) => p.id === 'a').camOff, true);
+});
+
+test('one player switching does not touch anyone else', () => {
+  const { room, last } = makeRoom();
+  room.join('a');
+  room.join('b');
+  room.input('a', { type: 'micOff', off: true });
+  const players = last('lobbyUpdate').data.players;
+  assert.equal(players.find((p) => p.id === 'a').micOff, true);
+  assert.equal(players.find((p) => p.id === 'b').micOff, false);
+});
+
+test('a mate who leaves takes their switch state with them', () => {
+  const { room, last } = makeRoom();
+  room.join('a');
+  room.join('b');
+  room.input('b', { type: 'camOff', off: true });
+  room.leave('b');
+  assert.equal(last('lobbyUpdate').data.players.some((p) => p.id === 'b'), false);
+});
